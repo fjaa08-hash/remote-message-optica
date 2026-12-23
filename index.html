@@ -90,7 +90,7 @@ select option{color:#111}
 details.avz summary{cursor:pointer; color:var(--cyan-claro); font-size:15px; margin-top:4px}
 details.avz[open] summary{margin-bottom:8px}
 
-.cols{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:16px}
+.cols{display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:14px}
 @media (max-width:760px){.cols{grid-template-columns:1fr 1fr}}
 label.f{display:flex; flex-direction:column; gap:5px; font-size:14px; font-weight:400; color:rgba(255,255,255,.85)}
 .umbrales{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:14px; align-items:end}
@@ -101,7 +101,7 @@ label.f{display:flex; flex-direction:column; gap:5px; font-size:14px; font-weigh
 /* Mensaje */
 .msg{display:grid; grid-template-columns:1.3fr 1fr; gap:16px}
 @media (max-width:820px){.msg{grid-template-columns:1fr}}
-textarea{min-height:190px; resize:vertical; line-height:1.5}
+textarea{min-height:250px; resize:vertical; line-height:1.5}
 .vars{display:flex; flex-wrap:wrap; gap:8px; margin:10px 0}
 .vars button{
   font:inherit; font-size:14px; cursor:pointer; color:#fff; background:rgba(43,168,240,.2);
@@ -130,6 +130,7 @@ textarea{min-height:190px; resize:vertical; line-height:1.5}
 .stats b{font-weight:600; color:#fff}
 .tools{display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:14px 0}
 .tools input[type=search]{flex:1 1 220px; width:auto}
+.tools select{flex:0 1 240px; width:auto}
 .chk{display:flex; align-items:center; gap:8px; font-size:15px; cursor:pointer}
 .chk input{width:18px; height:18px; accent-color:var(--cyan)}
 
@@ -219,10 +220,17 @@ footer{margin-top:26px; text-align:center; color:rgba(255,255,255,.55); font-siz
 
     <div id="config" hidden>
       <div class="cols">
+        <label class="f" id="lblHoja" hidden>Hoja del Excel <select id="hoja"></select></label>
+        <label class="f">Fila donde están los encabezados <input type="number" id="filaEnc" min="1" max="60" value="1"></label>
+        <label class="f" id="lblOcultas" hidden>Filas ocultas por filtro <span class="chk"><input type="checkbox" id="omitirOcultas" checked> Omitirlas <span id="nOcultas"></span></span></label>
+      </div>
+      <div class="cols">
         <label class="f">Nombre <select id="colNombre"></select></label>
         <label class="f">Apellido (opcional) <select id="colApellido"></select></label>
         <label class="f">Teléfono <select id="colTel"></select></label>
+        <label class="f">Teléfono 2, si el primero falla (opcional) <select id="colTel2"></select></label>
         <label class="f">Fecha del último cambio de lentes <select id="colFecha"></select></label>
+        <label class="f">Promotor (opcional) <select id="colPromotor"></select></label>
       </div>
       <div class="umbrales">
         <label class="f"><span><span class="dot rojo"></span>Rojo desde (meses)</span><input type="number" id="uRojo" min="1" max="120"></label>
@@ -276,6 +284,7 @@ footer{margin-top:26px; text-align:center; color:rgba(255,255,255,.55); font-siz
 
     <div class="tools">
       <input type="search" id="buscar" placeholder="Buscar por nombre o teléfono">
+      <select id="fPromotor" aria-label="Filtrar por promotor" hidden></select>
       <label class="chk"><input type="checkbox" id="ocultar" checked> Ocultar ya enviados</label>
       <button class="btn grande" type="button" id="btnSig">Enviar al siguiente ▶</button>
       <button class="btn ghost" type="button" id="btnExp">Descargar estado</button>
@@ -385,35 +394,65 @@ function normalizarTel(v){
   return { tel:d, ok:false };
 }
 
-function titulo(s){ return String(s||'').trim().replace(/\s+/g,' ').toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
+function titulo(s){
+  const peq = new Set(['de','del','la','las','los','y','e']);
+  return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase().split(' ')
+    .map((w, i) => (i > 0 && peq.has(w)) ? w : w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+function detectarEncabezado(rows){
+  const clave = /nombre|apellido|\btel\b|telefono|celular|whats|fecha|identific|cedula|promotor|volante|paciente|cliente|\bcita\b/;
+  let mejor = 0, mejorN = 0;
+  const tope = Math.min(rows.length, 30);
+  for (let i = 0; i < tope; i++){
+    const celdas = (rows[i] || []).map(c => sinAcentos(c)).filter(c => c && c.length <= 40);
+    const n = celdas.filter(c => clave.test(c)).length;
+    if (n > mejorN){ mejorN = n; mejor = i; }
+  }
+  return mejor;
+}
 
 function detectarColumnas(headers){
   const H = headers.map(sinAcentos);
-  const buscar = (res, excl=[]) => {
+  const buscar = (res, excl = []) => {
     for (const re of res){
       const i = H.findIndex((h, ix) => !excl.includes(ix) && re.test(h));
       if (i >= 0) return i;
     }
     return -1;
   };
-  const iT = buscar([/whats|celular|movil|telefono|\btel\b|phone|numero/]);
-  const iF = buscar([/ultim.*(cambio|lente|compra|fecha)/, /cambio.*lente/, /fecha.*(compra|cambio|entrega|lente)/, /compra|entrega/, /ultim/, /fecha/, /control|consulta|visita/], [iT]);
-  const iN = buscar([/^nombre|paciente|cliente/], [iT, iF]);
-  const iA = buscar([/apellido/], [iN, iT, iF]);
-  return { nombre: iN >= 0 ? iN : 0, apellido: iA, tel: iT, fecha: iF };
+  const esTel = h => /whats|celular|movil|telefono|\btel\b|\btlf|phone|numero/.test(h) && !/volante|identific|cedula|\bcita\b|folio|factura/.test(h);
+  const tels = [];
+  H.forEach((h, i) => { if (esTel(h)) tels.push(i); });
+  const iT = tels.length ? tels[0] : -1;
+  const iT2 = tels.length > 1 ? tels[1] : -1;
+  const exTel = [iT, iT2];
+  const iF = buscar([/ultim.*(cambio|lente|compra|fecha)/, /cambio.*lente/, /fecha.*(compra|cambio|entrega|lente)/, /compra|entrega/, /ultim/, /fecha/, /control|consulta|visita/], exTel);
+  const iN = buscar([/^nombres?$/, /^nombre/, /paciente|cliente/], [...exTel, iF]);
+  const iC = buscar([/completo/], [...exTel, iF, iN]);
+  const iA = buscar([/apellido/], [...exTel, iF, iN, iC]);
+  const iP = buscar([/promotor|captador|vendedor|asesor/], [...exTel, iF, iN, iC, iA]);
+  let nombre = iN, completo = iC;
+  if (nombre < 0 && completo >= 0){ nombre = completo; completo = -1; }
+  if (nombre < 0) nombre = 0;
+  return { nombre, apellido: iA, tel: iT, tel2: iT2, fecha: iF, completo, promotor: iP };
 }
 
 function armarPacientes(filas, col){
   const porTel = new Map(), lista = [];
   let duplicados = 0;
+  const cel = (r, i) => (i >= 0 && i < r.length) ? r[i] : '';
   for (const r of filas){
-    const nom = titulo(r[col.nombre]);
-    const ape = col.apellido >= 0 ? titulo(r[col.apellido]) : '';
-    const completo = (nom + ' ' + ape).trim();
-    const t = col.tel >= 0 ? normalizarTel(r[col.tel]) : { tel:'', ok:false };
+    let completo = titulo((cel(r, col.nombre) + ' ' + cel(r, col.apellido)).trim());
+    if (!completo && col.completo >= 0) completo = titulo(cel(r, col.completo));
+    let t = normalizarTel(cel(r, col.tel));
+    if (!t.ok && col.tel2 >= 0){
+      const t2 = normalizarTel(cel(r, col.tel2));
+      if (t2.ok || !t.tel) t = t2;
+    }
     if (!completo && !t.tel) continue;
-    const fecha = col.fecha >= 0 ? parseFecha(r[col.fecha]) : null;
-    const p = { completo, primer: (completo.split(' ')[0] || ''), tel:t.tel, telOk:t.ok, fecha };
+    const fecha = col.fecha >= 0 ? parseFecha(cel(r, col.fecha)) : null;
+    const p = { completo, primer: (completo.split(' ')[0] || ''), tel: t.tel, telOk: t.ok, fecha, promotor: titulo(cel(r, col.promotor)) };
     if (t.ok && porTel.has(t.tel)){
       duplicados++;
       const prev = porTel.get(t.tel);
@@ -427,7 +466,7 @@ function armarPacientes(filas, col){
     if (a.fecha && b.fecha) return a.fecha - b.fecha;
     if (a.fecha) return -1;
     if (b.fecha) return 1;
-    return a.completo.localeCompare(b.completo, 'es');
+    return 0;
   });
   lista.forEach((p, i) => p.id = i);
   return { lista, duplicados };
@@ -453,16 +492,19 @@ const COL = {
   rojo:{n:'Rojo'}, naranja:{n:'Naranja'}, amarillo:{n:'Amarillo'}, verde:{n:'Verde'}, gris:{n:'Sin fecha'}
 };
 const ORDEN = ['rojo','naranja','amarillo','verde','gris'];
-const K_ENV = 'adv_envios_v1', K_CFG = 'adv_cfg_v1', K_MSG = 'adv_msg_v1';
+const K_ENV = 'adv_envios_v1', K_CFG = 'adv_cfg_v1', K_MSG = 'adv_msg_v2';
 
 const PLANTILLA_CORDIAL =
 `{saludo}, {nombre} 👋
+¡Tenemos Grandes Noticias, ya tenemos sede en Coro!! 🎉
 Le escribimos de Óptica ADV. Notamos que hace {tiempo} no actualiza sus lentes, y una revisión a tiempo ayuda a cuidar su salud visual.
 ¿Le gustaría agendar su control? Con gusto le atendemos 👓
-Si prefiere no recibir más recordatorios, respóndanos NO.`;
+📍 Calle Vuelvancaras, entre Av. Manaure y Calle González, una cuadra después del rectorado.`;
 const PLANTILLA_CORTA =
-`{saludo}, {nombre}. Somos Óptica ADV. Ya pasó {tiempo} desde su último cambio de lentes. ¿Le agendamos una revisión? 👓
-Si no desea más mensajes, responda NO.`;
+`{saludo}, {nombre} 👋
+¡Tenemos Grandes Noticias, ya tenemos sede en Coro!! 🎉
+Somos Óptica ADV. Ya pasó {tiempo} desde su último cambio de lentes. ¿Le agendamos una revisión? 👓
+📍 Calle Vuelvancaras, entre Av. Manaure y Calle González, una cuadra después del rectorado.`;
 
 function cargar(k, def){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; }catch(e){ return def; } }
 function guardar(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
@@ -473,6 +515,7 @@ let enviosDemo = {}, modoDemo = false;
 const E = () => modoDemo ? enviosDemo : envios;
 
 let headers = [], filas = [], pacientes = [], filtro = 'todos', mostrar = 100, duplicados = 0;
+let libro = null, crudo = [], ocultas = [], colCompleto = -1, nOmitidas = 0, fProm = '';
 
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 let tt;
@@ -499,9 +542,9 @@ function leerArchivo(f){
       const r = new FileReader();
       r.onload = () => {
         try{
-          const wb = XLSX.read(r.result, {type:'array', cellDates:true});
-          const ws = wb.Sheets[wb.SheetNames[0]];
-          cargarFilas(XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:''}));
+          cargarLibro(XLSX.read(r.result, {type:'array', cellDates:true, cellStyles:true}));
+          
+          
         }catch(e){ aviso('No pude leer ese Excel. Pruébalo guardado como CSV.'); }
       };
       r.readAsArrayBuffer(f);
@@ -537,37 +580,91 @@ async function cargarURL(){
   }
 }
 
-function cargarFilas(rows){
+function iniciar(rows, oc){
   if (!rows || rows.length < 2){ aviso('El archivo parece vacío o sin datos.'); return; }
   modoDemo = false; $('#avisoDemo').hidden = true;
-  headers = rows[0].map(h => String(h).trim());
-  filas = rows.slice(1);
-  const det = detectarColumnas(headers);
-  const opts = (conNinguna) => (conNinguna ? '<option value="-1">— ninguna —</option>' : '') +
-    headers.map((h, i) => `<option value="${i}">${esc(h || 'Columna ' + (i+1))}</option>`).join('');
-  $('#colNombre').innerHTML = opts(false);
-  $('#colApellido').innerHTML = opts(true);
-  $('#colTel').innerHTML = opts(true);
-  $('#colFecha').innerHTML = opts(true);
-  $('#colNombre').value = det.nombre; $('#colApellido').value = det.apellido;
-  $('#colTel').value = det.tel; $('#colFecha').value = det.fecha;
+  crudo = rows; ocultas = oc || [];
+  $('#filaEnc').value = detectarEncabezado(crudo) + 1;
   $('#config').hidden = false;
-  reconstruir(true);
+  prepararEncabezado(); prepararFilas(); reconstruir(true);
+}
+function cargarFilas(rows){ libro = null; $('#lblHoja').hidden = true; iniciar(rows, []); }
+function hojaARows(i){
+  const ws = libro.Sheets[libro.SheetNames[i]];
+  const rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:'', blankrows:true});
+  const ini = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']).s.r : 0;
+  const ro = ws['!rows'] || [];
+  return { rows, oc: rows.map((_, k) => !!(ro[ini + k] && ro[ini + k].hidden)) };
+}
+function usarHoja(i){ const h = hojaARows(i); iniciar(h.rows, h.oc); }
+function cargarLibro(wb){
+  libro = wb;
+  const nom = wb.SheetNames;
+  $('#hoja').innerHTML = nom.map((n, i) => `<option value="${i}">${esc(n)}</option>`).join('');
+  let ini = 0;
+  for (let i = 0; i < nom.length; i++){
+    const h = hojaARows(i);
+    if (h.rows.length < 2) continue;
+    const d = detectarColumnas((h.rows[detectarEncabezado(h.rows)] || []).map(String));
+    if (d.tel >= 0){ ini = i; break; }
+  }
+  $('#hoja').value = ini;
+  $('#lblHoja').hidden = nom.length < 2;
+  usarHoja(ini);
+}
+
+function filaEncabezado(){ return Math.max(1, parseInt($('#filaEnc').value, 10) || 1) - 1; }
+function prepararEncabezado(){
+  headers = (crudo[filaEncabezado()] || []).map(h => String(h == null ? '' : h).trim());
+  const det = detectarColumnas(headers);
+  const opts = conNinguna => (conNinguna ? '<option value="-1">— ninguna —</option>' : '') +
+    headers.map((h, i) => `<option value="${i}">${esc(h || 'Columna ' + (i + 1))}</option>`).join('');
+  $('#colNombre').innerHTML = opts(false);
+  ['colApellido','colTel','colTel2','colFecha','colPromotor'].forEach(id => { $('#' + id).innerHTML = opts(true); });
+  $('#colNombre').value = det.nombre; $('#colApellido').value = det.apellido;
+  $('#colTel').value = det.tel; $('#colTel2').value = det.tel2;
+  $('#colFecha').value = det.fecha; $('#colPromotor').value = det.promotor;
+  colCompleto = det.completo;
+}
+function prepararFilas(){
+  const fi = filaEncabezado();
+  const omitir = $('#omitirOcultas').checked;
+  const ocu = ocultas.slice(fi + 1).filter(Boolean).length;
+  $('#lblOcultas').hidden = !ocu;
+  $('#nOcultas').textContent = ocu ? '(' + ocu + ' filas)' : '';
+  filas = [];
+  for (let k = fi + 1; k < crudo.length; k++){
+    if (omitir && ocultas[k]) continue;
+    filas.push(crudo[k]);
+  }
+  nOmitidas = omitir ? ocu : 0;
 }
 
 function reconstruir(primera){
-  const col = { nombre:+$('#colNombre').value, apellido:+$('#colApellido').value, tel:+$('#colTel').value, fecha:+$('#colFecha').value };
+  const col = { nombre:+$('#colNombre').value, apellido:+$('#colApellido').value, tel:+$('#colTel').value,
+    tel2:+$('#colTel2').value, fecha:+$('#colFecha').value, promotor:+$('#colPromotor').value, completo:colCompleto };
   const r = armarPacientes(filas, col);
   pacientes = r.lista; duplicados = r.duplicados;
   const sinTel = pacientes.filter(p => !p.telOk).length;
   const sinFecha = pacientes.filter(p => !p.fecha).length;
-  let t = `${pacientes.length} pacientes leídos.`;
-  if (duplicados) t += ` ${duplicados} repetidos unificados (se usó su fecha más reciente).`;
+  let t = `Encabezados leídos de la fila ${filaEncabezado() + 1}. ${pacientes.length} pacientes leídos.`;
+  if (nOmitidas) t += ` ${nOmitidas} filas ocultas por filtro omitidas.`;
+  if (duplicados) t += ` ${duplicados} con teléfono repetido unificados (se les escribe una sola vez).`;
   if (sinTel) t += ` ${sinTel} con teléfono no válido.`;
-  if (sinFecha) t += ` ${sinFecha} sin fecha reconocida.`;
   if (col.tel < 0) t += ' Elige la columna de teléfono.';
-  if (col.fecha < 0) t += ' Elige la columna de fecha para activar los colores.';
-  $('#resumenCarga').innerHTML = esc(t);
+  if (col.fecha < 0) t += ' No hay columna de fecha: todos quedan en gris y se enviarán en el orden de tu hoja.';
+  else if (sinFecha) t += ` ${sinFecha} sin fecha reconocida.`;
+  $('#resumenCarga').textContent = t;
+
+  const cuentaP = new Map();
+  pacientes.forEach(p => { if (p.promotor) cuentaP.set(p.promotor, (cuentaP.get(p.promotor) || 0) + 1); });
+  fProm = '';
+  const sel = $('#fPromotor');
+  sel.hidden = cuentaP.size < 2;
+  sel.innerHTML = '<option value="">Todos los promotores</option>' +
+    [...cuentaP.entries()].sort((a, b) => a[0].localeCompare(b[0], 'es'))
+      .map(([n, c]) => `<option value="${esc(n)}">${esc(n)} (${c})</option>`).join('');
+
   $('#secMsg').hidden = false; $('#secLista').hidden = false;
   filtro = 'todos'; mostrar = 100;
   render();
@@ -599,6 +696,7 @@ function visibles(){
   const ocultar = $('#ocultar').checked;
   return pacientes.filter(p => {
     if (filtro !== 'todos' && p.color !== filtro) return false;
+    if (fProm && p.promotor !== fProm) return false;
     if (ocultar && E()[p.tel]) return false;
     if (q && !(sinAcentos(p.completo).includes(q) || (qd && p.tel.includes(qd)))) return false;
     return true;
@@ -638,7 +736,7 @@ function filaHTML(p){
   return `<div class="row ${p.color}${e ? ' hecho' : ''}">
     <span class="barra"></span>
     <div class="info"><strong>${esc(p.completo || '(sin nombre)')}</strong>
-      <span class="tel">${p.telOk ? '+' + esc(p.tel) : '<em class="mal">Teléfono no válido</em>'}</span></div>
+      <span class="tel">${p.telOk ? '+' + esc(p.tel) : '<em class="mal">Teléfono no válido</em>'}${p.promotor ? ' · Promotor: ' + esc(p.promotor) : ''}</span></div>
     <div class="meta"><span class="pill">${COL[p.color].n}</span>
       <span>${p.fecha ? fmtFecha(p.fecha) + ' · hace ' + tiempoTexto(p.meses) : 'Sin fecha de último cambio'}</span></div>
     <div class="acc">${acc}</div></div>`;
@@ -683,7 +781,11 @@ const drop = $('#drop');
 drop.addEventListener('drop', e => leerArchivo(e.dataTransfer.files[0]));
 $('#btnUrl').addEventListener('click', cargarURL);
 $('#btnDemo').addEventListener('click', datosEjemplo);
-['#colNombre','#colApellido','#colTel','#colFecha'].forEach(s => $(s).addEventListener('change', () => reconstruir(false)));
+['#colNombre','#colApellido','#colTel','#colTel2','#colFecha','#colPromotor'].forEach(s => $(s).addEventListener('change', () => reconstruir(false)));
+$('#hoja').addEventListener('change', e => usarHoja(+e.target.value));
+$('#filaEnc').addEventListener('change', () => { prepararEncabezado(); prepararFilas(); reconstruir(false); });
+$('#omitirOcultas').addEventListener('change', () => { prepararFilas(); reconstruir(false); });
+$('#fPromotor').addEventListener('change', e => { fProm = e.target.value; mostrar = 100; render(); });
 [['#uRojo','rojo'],['#uNaranja','naranja'],['#uAmarillo','amarillo']].forEach(([s, k]) =>
   $(s).addEventListener('change', e => {
     const n = Math.max(1, Math.min(120, parseInt(e.target.value, 10) || cfg[k]));
